@@ -1,0 +1,6 @@
+{
+  "name": "SIM SMS Gateway",
+  "description": "VPS backend and admin dashboard for Android SIM SMS gateway orchestration, queue management, and client API keys.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,291 @@
+================================================================================
+SIM SMS GATEWAY - CLIENT WEBSITE DEVELOPER INTEGRATION GUIDE
+================================================================================
+Gateway Server Base URL : https://smsgateway.dhroon.xyz
+Authentication Header   : X-API-Key: <YOUR_CLIENT_API_KEY>
+Live Interactive Demo   : https://smsgateway.dhroon.xyz/demo
+
+IMPORTANT SECURITY RULE FOR DEVELOPERS:
+- Keep your `X-API-Key` strictly on your website BACKEND server (.env, wp-config.php,
+  Laravel config, Django settings, Next.js API Route).
+- NEVER put `X-API-Key` inside frontend browser HTML, React/Vue client components,
+  or public JavaScript files.
+
+--------------------------------------------------------------------------------
+1. QUICK INTEGRATION CHECKLIST
+--------------------------------------------------------------------------------
+1. Obtain a Client `X-API-Key` (starts with `sms_live_...`) from the Admin Dashboard
+   -> "API Keys & Webhooks" tab.
+2. Store it securely in your website backend environment (`SMS_GATEWAY_API_KEY`).
+3. Call `POST https://smsgateway.dhroon.xyz/api/v1/messages/send` from your backend
+   when your website needs to send an OTP, order confirmation, or alert SMS.
+4. (Optional) Configure your website webhook URL (e.g. `https://dhroon.xyz/api/sms-webhook`)
+   to receive real-time delivery status updates and incoming SMS messages.
+
+--------------------------------------------------------------------------------
+2. REST API ENDPOINTS (FOR CLIENT WEBSITES)
+--------------------------------------------------------------------------------
+
+--- 2.1 SEND SINGLE SMS (OTP / TRANSACTIONAL) ---
+Method & URL:
+  POST https://smsgateway.dhroon.xyz/api/v1/messages/send
+
+Headers:
+  Content-Type: application/json
+  X-API-Key: <YOUR_CLIENT_API_KEY>
+
+Request JSON Body:
+{
+  "recipient": "+8801712345678",
+  "message": "Your login OTP is 948201",
+  "priority": 1,
+  "simSlot": null,
+  "gatewayCode": "",
+  "webhookUrl": "https://dhroon.xyz/api/sms-webhook"
+}
+
+Field Rules:
+- `recipient`   (required, string, max 32 chars): Phone number in E.164 or local format.
+- `message`     (required, string, 1-2000 chars): UTF-8 / English / Bangla supported.
+- `priority`    (optional, integer): `1` = High / OTP (default), `2` = Normal / Order.
+- `simSlot`     (optional, integer or null): `0` = SIM 1, `1` = SIM 2, omit/null = Auto.
+- `gatewayCode` (optional, string): Specific phone code (e.g. `"GW-882194"`).
+                Omit or leave empty to auto load-balance across all online phones.
+- `webhookUrl`  (optional, string): Overrides the API key's default webhook URL.
+                Must be a public HTTP/HTTPS URL (private/localhost IPs are blocked).
+
+Success Response (202 Accepted):
+{
+  "success": true,
+  "messageId": "SMS-MI4K9Z-A1B2C3D4",
+  "status": "PENDING"
+}
+
+--- 2.2 SEND BULK SMS (UP TO 500 RECIPIENTS) ---
+Method & URL:
+  POST https://smsgateway.dhroon.xyz/api/v1/messages/send-bulk
+
+Headers:
+  Content-Type: application/json
+  X-API-Key: <YOUR_CLIENT_API_KEY>
+
+Request JSON Body:
+{
+  "recipients": [
+    "+8801711111111",
+    "+8801822222222"
+  ],
+  "message": "Flash sale starts now!",
+  "priority": 2,
+  "simSlot": null,
+  "gatewayCode": ""
+}
+
+Success Response (202 Accepted):
+{
+  "success": true,
+  "count": 2,
+  "messageIds": [
+    "SMS-MI4K9Z-1111AAAA",
+    "SMS-MI4K9Z-2222BBBB"
+  ],
+  "status": "PENDING"
+}
+
+--- 2.3 CHECK SMS DELIVERY STATUS ---
+Method & URL:
+  GET https://smsgateway.dhroon.xyz/api/v1/messages/{messageId}
+
+Headers:
+  X-API-Key: <YOUR_CLIENT_API_KEY>
+
+Success Response (200 OK):
+{
+  "success": true,
+  "message": {
+    "id": "SMS-MI4K9Z-A1B2C3D4",
+    "recipient": "+8801712345678",
+    "status": "DELIVERED",
+    "simSlot": 0,
+    "priority": 1,
+    "partsCount": 1,
+    "partsSent": 1,
+    "carrierErrorCode": null,
+    "errorMessage": null,
+    "gatewayCode": "GW-882194",
+    "createdAt": 1764937000000,
+    "dispatchedAt": 1764937005000,
+    "deliveredAt": 1764937012000
+  }
+}
+
+Possible `status` Values:
+  PENDING -> DISPATCHED_TO_PHONE -> SENDING -> SENT -> DELIVERED (or FAILED)
+
+HTTP Status Codes:
+  200 OK          : Status fetched
+  202 Accepted    : Message(s) queued for delivery
+  400 Bad Request : Invalid phone, message, or disallowed webhook URL
+  401 Unauthorized: Missing, invalid, or disabled X-API-Key
+  404 Not Found   : Target gatewayCode or messageId not found
+  429 Too Many    : Per-key rate limit per minute exceeded
+
+--------------------------------------------------------------------------------
+3. WEBHOOK CALLBACKS SENT TO YOUR WEBSITE
+--------------------------------------------------------------------------------
+When a message changes status (`SENDING`, `SENT`, `DELIVERED`, `FAILED`) or an
+Android SIM receives an incoming SMS, the gateway sends an HTTP POST JSON request
+to your webhook URL (timeout 5 seconds). Return HTTP 200 OK quickly.
+
+3.1 Delivery Status Webhook Payload (`event: "sms.status"`):
+{
+  "event": "sms.status",
+  "messageId": "SMS-MI4K9Z-A1B2C3D4",
+  "recipient": "+8801712345678",
+  "status": "DELIVERED",
+  "partsCount": 1,
+  "partsSent": 1,
+  "carrierErrorCode": null,
+  "errorMessage": null,
+  "deliveredAt": 1764937012000,
+  "gatewayCode": "GW-882194",
+  "timestamp": 1764937012500
+}
+
+3.2 Incoming SMS Webhook Payload (`event: "sms.incoming"`):
+{
+  "event": "sms.incoming",
+  "id": "uuid-here",
+  "gatewayCode": "GW-882194",
+  "sender": "+8801712345678",
+  "message": "YES CONFIRM",
+  "simSlot": 0,
+  "timestamp": 1764937060000
+}
+
+--------------------------------------------------------------------------------
+4. COPY-PASTE CODE EXAMPLES BY WEBSITE PLATFORM
+--------------------------------------------------------------------------------
+
+=== A) cURL (Quick Terminal Test) ===
+curl -X POST "https://smsgateway.dhroon.xyz/api/v1/messages/send" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: YOUR_CLIENT_API_KEY" \
+  -d '{
+    "recipient": "+8801712345678",
+    "message": "Your login OTP is 948201",
+    "priority": 1
+  }'
+
+=== B) WordPress / WooCommerce (wp-config.php + functions.php) ===
+// 1. In wp-config.php:
+define('SMS_GATEWAY_API_KEY', 'YOUR_CLIENT_API_KEY');
+
+// 2. In active child theme functions.php (or Code Snippets plugin):
+add_action('woocommerce_thankyou', function ($order_id) {
+    $order = wc_get_order($order_id);
+    if (!$order || $order->get_meta('_sms_sent')) return;
+
+    $phone = preg_replace('/\s+/', '', $order->get_billing_phone());
+    if (!$phone) return;
+
+    wp_remote_post('https://smsgateway.dhroon.xyz/api/v1/messages/send', [
+        'timeout' => 10,
+        'headers' => [
+            'Content-Type' => 'application/json',
+            'X-API-Key'    => SMS_GATEWAY_API_KEY,
+        ],
+        'body' => wp_json_encode([
+            'recipient' => $phone,
+            'message'   => sprintf(
+                'Order #%s confirmed for %s %s. Thank you for shopping!',
+                $order->get_order_number(),
+                $order->get_currency(),
+                $order->get_total()
+            ),
+            'priority'  => 2,
+        ]),
+    ]);
+
+    $order->update_meta_data('_sms_sent', '1');
+    $order->save();
+});
+
+=== C) Laravel (PHP) ===
+// .env:
+// SMS_GATEWAY_URL=https://smsgateway.dhroon.xyz
+// SMS_GATEWAY_KEY=YOUR_CLIENT_API_KEY
+
+use Illuminate\Support\Facades\Http;
+
+$response = Http::timeout(10)
+    ->withHeaders([
+        'X-API-Key' => env('SMS_GATEWAY_KEY'),
+    ])
+    ->post(env('SMS_GATEWAY_URL') . '/api/v1/messages/send', [
+        'recipient'  => $phone,
+        'message'    => "Your verification code is {$otp}.",
+        'priority'   => 1,
+        'webhookUrl' => 'https://dhroon.xyz/api/sms-webhook',
+    ]);
+
+$result = $response->json();
+
+=== D) Next.js / Node.js (Backend API Route / Server Action) ===
+// .env.local:
+// SMS_GATEWAY_API_KEY=YOUR_CLIENT_API_KEY
+
+export async function sendSms(recipient, message, priority = 1) {
+  const response = await fetch('https://smsgateway.dhroon.xyz/api/v1/messages/send', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-API-Key': process.env.SMS_GATEWAY_API_KEY,
+    },
+    body: JSON.stringify({
+      recipient,
+      message,
+      priority,
+      webhookUrl: 'https://dhroon.xyz/api/sms-webhook',
+    }),
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.message || `SMS API error ${response.status}`);
+  }
+  return response.json();
+}
+
+=== E) Python / Django / FastAPI ===
+import os
+import requests
+
+def send_sms(recipient: str, message: str, priority: int = 1) -> dict:
+    res = requests.post(
+        "https://smsgateway.dhroon.xyz/api/v1/messages/send",
+        headers={"X-API-Key": os.environ["SMS_GATEWAY_API_KEY"]},
+        json={
+            "recipient": recipient,
+            "message": message,
+            "priority": priority,
+            "webhookUrl": "https://dhroon.xyz/api/sms-webhook",
+        },
+        timeout=10,
+    )
+    res.raise_for_status()
+    return res.json()
+
+=== F) Express / Node.js Webhook Receiver ===
+app.post('/api/sms-webhook', express.json(), (req, res) => {
+  const payload = req.body;
+
+  if (payload.event === 'sms.status') {
+    console.log('SMS status:', payload.messageId, payload.status);
+  } else if (payload.event === 'sms.incoming') {
+    console.log('Incoming SMS:', payload.sender, payload.message);
+  }
+
+  res.status(200).json({ received: true });
+});
+================================================================================

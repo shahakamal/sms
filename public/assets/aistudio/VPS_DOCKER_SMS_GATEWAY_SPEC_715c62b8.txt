@@ -1,0 +1,474 @@
+================================================================================
+SIM SMS GATEWAY - VPS & DOCKER BACKEND DEVELOPER SPECIFICATION
+================================================================================
+Target Stack: Docker, Docker Compose, Reverse Proxy with HTTPS (Caddy / Nginx),
+Backend API (Node.js/NestJS/Express OR Python/FastAPI OR Go), PostgreSQL, Redis.
+Client App: Native Android "SIM SMS Gateway" App (already built).
+
+IMPORTANT NOTE FOR DEVELOPER:
+This document contains the EXACT API contracts, headers, JSON schemas, Docker
+architecture, database schema, and business logic required so the already-built
+Android "SIM SMS Gateway" app can connect seamlessly to your VPS backend.
+Do NOT change the endpoint paths or JSON field names expected by the Android app.
+
+--------------------------------------------------------------------------------
+1. SYSTEM ARCHITECTURE OVERVIEW
+--------------------------------------------------------------------------------
+[External Websites / Clients]
+        |  (POST /api/v1/messages/send with X-API-Key)
+        v
+[Caddy / Nginx Reverse Proxy (HTTPS / SSL)]  <-- Port 80 / 443
+        |
+        v
+[SMS Gateway Backend Container (Docker)]
+   |-- PostgreSQL Container (Devices, SIMs, SMS Queue, Logs, API Keys)
+   |-- Redis Container (Optional: Fast Queue / Rate Limiting / Heartbeat Cache)
+        ^
+        |  (HTTPS REST API: Register, Heartbeat, Poll Queue, Status, Incoming)
+        |
+[Android Phone running "SIM SMS Gateway" App]
+   |-- Physical SIM 1 / SIM 2 -> Cellular Network -> End Users
+
+CRITICAL ANDROID REQUIREMENT (HTTPS):
+- The Android app does NOT allow cleartext HTTP traffic in production (Android 9+
+  security policy). You MUST expose the VPS backend over HTTPS (port 443) using
+  a domain name (e.g., https://sms.yourdomain.com) with SSL (Caddy auto-HTTPS
+  or Nginx + Certbot/Let's Encrypt).
+
+--------------------------------------------------------------------------------
+2. DOCKER DEPLOYMENT BLUEPRINT (docker-compose.yml)
+--------------------------------------------------------------------------------
+Recommended folder structure on VPS:
+/opt/sms-gateway/
+  ├── docker-compose.yml
+  ├── Caddyfile
+  ├── .env
+  └── backend/
+      ├── Dockerfile
+      ├── package.json (or requirements.txt / go.mod)
+      └── src/
+
+Sample docker-compose.yml:
+```yaml
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PORT=3000
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pg_data:
+  redis_data:
+```
+
+Sample Caddyfile (Automatic HTTPS via Let's Encrypt):
+```caddyfile
+sms.yourdomain.com {
+    reverse_proxy api:3000
+}
+```
+
+Sample .env:
+```env
+POSTGRES_USER=smsgateway
+POSTGRES_PASSWORD=CHANGE_THIS_STRONG_PASSWORD
+POSTGRES_DB=smsgateway_db
+JWT_OR_ADMIN_SECRET=CHANGE_THIS_SECRET_KEY
+DEFAULT_WEBHOOK_URL=https://your-main-website.com/api/sms-webhook
+```
+
+--------------------------------------------------------------------------------
+3. ANDROID APP <-> BACKEND API CONTRACT (EXACT SPECIFICATION)
+--------------------------------------------------------------------------------
+Every request from the Android app includes these HTTP headers automatically:
+  User-Agent: SIM-SMS-Gateway/1.0 (Android)
+  Accept: application/json
+  Content-Type: application/json
+  Authorization: Bearer <DEVICE_AUTH_TOKEN>
+  X-Gateway-Code: <GATEWAY_CODE>
+
+Note: In `/api/v1/gateway/register`, the app sends the pre-generated token from
+the Admin Dashboard in `Authorization: Bearer <TOKEN>` and expects server
+validation of both `gatewayCode` and the token (or initial pairing check).
+
+All timestamps are Unix epoch milliseconds (64-bit integer / Long).
+
+---
+ENDPOINT 3.1: Device Registration & Pairing
+---
+Method & Path: POST /api/v1/gateway/register
+Auth: Authorization: Bearer <TOKEN>, X-Gateway-Code: <GATEWAY_CODE>
+
+Request JSON (from Android app):
+{
+  "gatewayCode": "GW-882194",
+  "deviceName": "Samsung Galaxy A15",
+  "model": "samsung SM-A155F",
+  "osVersion": "Android 14 (API 34)",
+  "simCount": 2,
+  "simSlots": [
+    {
+      "slotIndex": 0,
+      "carrierName": "Grameenphone",
+      "phoneNumber": "+8801712345678",
+      "signalBars": 4
+    },
+    {
+      "slotIndex": 1,
+      "carrierName": "Banglalink",
+      "phoneNumber": "+8801987654321",
+      "signalBars": 3
+    }
+  ]
+}
+
+Response JSON (200 OK):
+{
+  "success": true,
+  "message": "Device registered and paired successfully.",
+  "approved": true,
+  "token": "optional-new-or-same-bearer-token"
+}
+Notes:
+- If `approved` is `false`, the app shows status `PENDING_APPROVAL`.
+- If `token` is non-null in response, the Android app updates and saves that
+  token locally for all future requests.
+
+---
+ENDPOINT 3.2: Device Heartbeat & Hardware Telemetry
+---
+Called every 10-120 seconds (default: 30s) by the Android Foreground Service.
+
+Method & Path: POST /api/v1/gateway/heartbeat
+Auth: Authorization: Bearer <TOKEN>, X-Gateway-Code: <GATEWAY_CODE>
+
+Request JSON (from Android app):
+{
+  "batteryLevel": 85,
+  "isCharging": true,
+  "signalStrength": 4,
+  "networkType": "Wi-Fi",
+  "simSlots": [
+    {
+      "slotIndex": 0,
+      "carrierName": "Grameenphone",
+      "phoneNumber": "+8801712345678",
+      "signalBars": 4
+    }
+  ],
+  "pendingCount": 0,
+  "uptimeSeconds": 14520
+}
+
+Response JSON (200 OK):
+{
+  "success": true,
+  "status": "ONLINE",
+  "serverTime": 1730390400000,
+  "commands": []
+}
+Backend Logic:
+- Update `last_heartbeat_at = NOW()`, `status = 'ONLINE'`, battery, networkType,
+  and SIM slot metrics in PostgreSQL.
+- Run a background cron/worker every 60 seconds: if a gateway's
+  `last_heartbeat_at` is older than 90 seconds, mark it `OFFLINE`.
+
+---
+ENDPOINT 3.3: Poll Pending Outgoing SMS Queue
+---
+Called every 5-60 seconds (default: 10s) by the Android Foreground Service.
+
+Method & Path: GET /api/v1/gateway/queue/pending
+Auth: Authorization: Bearer <TOKEN>, X-Gateway-Code: <GATEWAY_CODE>
+
+Response JSON (200 OK):
+{
+  "success": true,
+  "count": 2,
+  "items": [
+    {
+      "id": "SMS-1001",
+      "recipient": "+8801712345678",
+      "message": "Your OTP code is 482910.",
+      "simSlot": 0,
+      "priority": 1
+    },
+    {
+      "id": "SMS-1002",
+      "recipient": "+8801812345678",
+      "message": "Order #504 confirmed.",
+      "simSlot": null,
+      "priority": 2
+    }
+  ]
+}
+Field Rules:
+- `id`: String (unique ID of SMS record in your DB; passed back in status report).
+- `recipient`: String (E.164 or local phone number format).
+- `message`: String (UTF-8 / Unicode / Bangla supported; app auto-splits >160 chars).
+- `simSlot`: Nullable Integer (`0` = SIM 1, `1` = SIM 2, `null` = Auto/App default).
+- `priority`: Integer (`1` = High/OTP, `2` = Normal/Transactional).
+
+CRITICAL CONCURRENCY RULE (PREVENT DUPLICATE SMS):
+- When returning `items` from `GET /api/v1/gateway/queue/pending`, atomically
+  update those rows in PostgreSQL from `PENDING` to `DISPATCHED_TO_PHONE`
+  (using `BEGIN; SELECT ... FOR UPDATE SKIP LOCKED; UPDATE ...; COMMIT;`)
+  so that the next poll cycle 10 seconds later does NOT fetch the same SMS again!
+- Limit each poll response to e.g. 5-10 messages per batch to prevent carrier
+  rate-limit blocks on the SIM card.
+
+---
+ENDPOINT 3.4: Report SMS Transmission / Delivery Status
+---
+Called by Android app when SMS is SENT, DELIVERED, or FAILED.
+
+Method & Path: POST /api/v1/gateway/sms/{id}/status
+Auth: Authorization: Bearer <TOKEN>, X-Gateway-Code: <GATEWAY_CODE>
+Path Parameter: `id` = the `id` string returned in `/queue/pending`
+
+Request JSON (from Android app):
+{
+  "status": "DELIVERED",
+  "partsCount": 1,
+  "partsSent": 1,
+  "carrierErrorCode": null,
+  "errorMessage": null,
+  "deliveredAt": 1730390450000
+}
+Possible `status` values sent by the Android app:
+  - "SENDING"
+  - "SENT"
+  - "DELIVERED"
+  - "FAILED"
+
+When `status == "FAILED"`, `carrierErrorCode` and `errorMessage` may look like:
+  "carrierErrorCode": 2,
+  "errorMessage": "No Cellular Service"
+(Standard Android SmsManager error codes: 1=GENERIC_FAILURE, 2=RADIO_OFF,
+3=NULL_PDU, 4=NO_SERVICE, -1=PERMISSION/EXCEPTION).
+
+Response JSON (200 OK):
+{
+  "success": true,
+  "message": "Status updated"
+}
+Backend Logic:
+- Update the SMS status in DB.
+- If `webhookUrl` is configured on that message or client API key, asynchronously
+  POST the delivery status webhook to the client website.
+- Optional Auto-Retry: If `status == "FAILED"` and `retry_count < max_retries`,
+  re-queue or route to another ONLINE gateway device.
+
+---
+ENDPOINT 3.5: Forward Incoming SMS to Server
+---
+Called whenever the Android phone physically receives an incoming SMS on SIM 1/2.
+
+Method & Path: POST /api/v1/gateway/sms/incoming
+Auth: Authorization: Bearer <TOKEN>, X-Gateway-Code: <GATEWAY_CODE>
+
+Request JSON (from Android app):
+{
+  "sender": "+8801712345678",
+  "message": "YES CONFIRM",
+  "timestamp": 1730390460000,
+  "simSlot": 0
+}
+
+Response JSON (200 OK):
+{
+  "success": true,
+  "message": "Incoming SMS logged and forwarded."
+}
+Backend Logic:
+- Store in `incoming_sms` table linked to the gateway device.
+- Forward to configured website webhook (e.g., for OTP verification, two-way
+  support chat, or payment confirmation SMS parsing like bKash/Nagad).
+
+--------------------------------------------------------------------------------
+4. EXTERNAL WEBSITE / CLIENT API (FOR YOUR WEBSITES TO SEND SMS)
+--------------------------------------------------------------------------------
+Your websites (WordPress, Laravel, Next.js, Node, Python, etc.) will call these
+endpoints on the VPS to send SMS through the connected Android phones:
+
+4.1 Send Single SMS:
+  POST /api/v1/messages/send
+  Headers: X-API-Key: <CLIENT_API_KEY>
+  Body:
+  {
+    "recipient": "+8801712345678",
+    "message": "Your login OTP is 948201",
+    "gatewayCode": "GW-882194",   // Optional: omit for auto load-balancing
+    "simSlot": 0,                 // Optional: 0, 1, or null
+    "priority": 1,                // 1 = High (OTP), 2 = Normal
+    "webhookUrl": "https://mywebsite.com/hooks/sms" // Optional
+  }
+  Response (202 Accepted):
+  {
+    "success": true,
+    "messageId": "SMS-1001",
+    "status": "PENDING"
+  }
+
+4.2 Send Bulk SMS:
+  POST /api/v1/messages/send-bulk
+  Headers: X-API-Key: <CLIENT_API_KEY>
+  Body:
+  {
+    "recipients": ["+8801711111111", "+8801822222222"],
+    "message": "Flash sale starts now!",
+    "priority": 2
+  }
+
+4.3 Check SMS Status:
+  GET /api/v1/messages/{id}
+  Headers: X-API-Key: <CLIENT_API_KEY>
+
+--------------------------------------------------------------------------------
+5. RECOMMENDED POSTGRESQL SCHEMA
+--------------------------------------------------------------------------------
+1) gateways
+   - id (UUID PK)
+   - gateway_code (VARCHAR UNIQUE, e.g., 'GW-882194')
+   - device_name (VARCHAR)
+   - model (VARCHAR)
+   - os_version (VARCHAR)
+   - token_hash (VARCHAR)  -- store SHA-256/bcrypt hash of Bearer token
+   - status (VARCHAR: 'PENDING_APPROVAL', 'ONLINE', 'OFFLINE')
+   - approved (BOOLEAN DEFAULT true)
+   - battery_level (INT)
+   - is_charging (BOOLEAN)
+   - signal_strength (INT)
+   - network_type (VARCHAR)
+   - sim_slots_json (JSONB)
+   - last_heartbeat_at (TIMESTAMP)
+   - created_at (TIMESTAMP)
+
+2) sms_messages
+   - id (VARCHAR PK, e.g., 'SMS-1001' or UUID)
+   - gateway_id (UUID FK -> gateways.id, nullable for auto-route)
+   - api_key_id (UUID FK -> api_keys.id)
+   - recipient (VARCHAR NOT NULL)
+   - message (TEXT NOT NULL)
+   - sim_slot (INT NULLABLE)
+   - priority (INT DEFAULT 1)
+   - status (VARCHAR: 'PENDING', 'DISPATCHED_TO_PHONE', 'SENDING', 'SENT', 'DELIVERED', 'FAILED')
+   - parts_count (INT DEFAULT 1)
+   - parts_sent (INT DEFAULT 0)
+   - carrier_error_code (INT NULLABLE)
+   - error_message (TEXT NULLABLE)
+   - webhook_url (TEXT NULLABLE)
+   - dispatched_at (TIMESTAMP NULLABLE)
+   - delivered_at (TIMESTAMP NULLABLE)
+   - created_at (TIMESTAMP DEFAULT NOW())
+   - updated_at (TIMESTAMP DEFAULT NOW())
+   Index on (status, priority, created_at) for fast polling!
+
+3) incoming_sms
+   - id (UUID PK)
+   - gateway_id (UUID FK -> gateways.id)
+   - sender (VARCHAR)
+   - message (TEXT)
+   - sim_slot (INT)
+   - received_at (TIMESTAMP)
+
+4) api_keys
+   - id (UUID PK)
+   - name (VARCHAR, e.g., 'Ecommerce Website')
+   - key_hash (VARCHAR)
+   - rate_limit_per_min (INT DEFAULT 60)
+   - is_active (BOOLEAN DEFAULT true)
+   - created_at (TIMESTAMP)
+
+--------------------------------------------------------------------------------
+6. ADMIN WEB DASHBOARD REQUIREMENTS (RECOMMENDED)
+--------------------------------------------------------------------------------
+Build a lightweight web UI (can be served from the same Docker stack) with:
+1. Login screen for Admin.
+2. Devices / Gateways page:
+   - Button: "Add New Gateway" -> generates `gatewayCode` (e.g., GW-XXXXXX) and
+     Bearer `token` to enter into the Android app's "Pairing & Setup" screen.
+   - Live view of each phone: ONLINE/OFFLINE badge, Battery %, Charging icon,
+     Network type, SIM 1 & SIM 2 carrier names + signal bars, Last Heartbeat time.
+   - Approve / Block / Revoke Token button.
+3. SMS Queue & Logs page:
+   - Filter by Pending / Sent / Delivered / Failed.
+   - Button: "Send Test SMS" directly from browser to any connected phone.
+4. Incoming SMS Inbox:
+   - View received SMS messages across all connected SIM cards.
+5. API Keys & Webhooks page:
+   - Generate `X-API-Key` for websites + copy-paste cURL / PHP / Node.js examples.
+
+--------------------------------------------------------------------------------
+7. PRODUCTION BEST PRACTICES FOR VPS DEPLOYMENT
+--------------------------------------------------------------------------------
+1. Carrier Rate Limiting: Physical SIM cards can be flagged by telecom carriers if
+   sending too fast. Configure per-SIM rate limiting (e.g., max 15-30 SMS/minute
+   per SIM) and distribute load across multiple SIM slots / devices.
+2. Queue Locking: Always use SQL transactions (`FOR UPDATE SKIP LOCKED`) when
+   `/queue/pending` pops messages so duplicate sends never occur.
+3. Security:
+   - Always validate `Authorization: Bearer <TOKEN>` against `X-Gateway-Code`.
+   - Enforce HTTPS only (Caddy handles Let's Encrypt SSL renewal automatically).
+   - Enable UFW firewall on VPS: allow only ports 22 (SSH), 80 (HTTP), 443 (HTTPS).
+4. Monitoring & Backups:
+   - Setup daily `pg_dump` cron backup of the `pg_data` Docker volume.
+   - Add a `/health` endpoint returning `200 OK` for Uptime Kuma / Docker healthcheck.
+
+--------------------------------------------------------------------------------
+8. HOW TO CONNECT THE ANDROID APP AFTER DEPLOYMENT
+--------------------------------------------------------------------------------
+1. Open "SIM SMS Gateway" app on Android phone -> Go to "Pairing & Setup" tab.
+2. Turn OFF "Interactive Demo / Mock Server" switch.
+3. Enter:
+   - Server URL: https://sms.yourdomain.com
+   - Gateway Code: <generated from Admin Dashboard, e.g. GW-882194>
+   - Device Authentication Token: <Bearer token from Admin Dashboard>
+   - Device Name: <e.g. Office Gateway Phone 1>
+4. Tap "Register & Test Connection".
+5. Tap "Save Settings", go to "Dashboard" tab, and ensure Service is Started.
+================================================================================
