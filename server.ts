@@ -348,7 +348,7 @@ async function startServer() {
       const gateway = req.gateway!;
       const smsId = String(req.params.id ?? '').trim();
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const status = typeof body.status === 'string' ? body.status.trim() : '';
+      const status = typeof body.status === 'string' ? body.status.trim().toUpperCase() : '';
 
       const validStatuses: SmsStatus[] = ['SENDING', 'SENT', 'DELIVERED', 'FAILED'];
       if (!validStatuses.includes(status as SmsStatus)) {

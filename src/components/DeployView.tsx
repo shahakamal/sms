@@ -73,6 +73,37 @@ export function DeployView({ token, dbMode, onUnauthorized }: DeployViewProps) {
         </ol>
       </section>
 
+      {/* Safe Multi-Site VPS Setup */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-slate-600" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              Multi-Site Safe VPS Deploy (Existing Websites Untouched)
+            </h3>
+          </div>
+          <span className="text-xs font-mono text-slate-500">
+            Repo: https://github.com/shahakamal/sms · Port: 3100
+          </span>
+        </div>
+        <p className="text-xs text-slate-600 leading-relaxed">
+          If your VPS already hosts other websites on ports <span className="font-mono">80/443</span>, clone into{' '}
+          <span className="font-mono text-slate-800">/opt/smsgateway</span>, bind to an unused local port like{' '}
+          <span className="font-mono text-slate-800">3100</span>, and reverse-proxy from your existing Nginx/panel.
+        </p>
+        <div className="flex items-start justify-between gap-3 p-3.5 bg-slate-950 text-slate-100 rounded-lg">
+          <pre className="text-xs font-mono overflow-x-auto leading-relaxed">
+{`sudo mkdir -p /opt/smsgateway && cd /opt/smsgateway
+git clone https://github.com/shahakamal/sms.git .
+npm install --include=dev && npm run build
+pm2 start ./node_modules/.bin/tsx --name sms-gateway -- server.ts && pm2 save`}
+          </pre>
+          <CopyButton
+            text={`sudo mkdir -p /opt/smsgateway && cd /opt/smsgateway\ngit clone https://github.com/shahakamal/sms.git .\nnpm install --include=dev && npm run build\npm2 start ./node_modules/.bin/tsx --name sms-gateway -- server.ts && pm2 save`}
+          />
+        </div>
+      </section>
+
       {/* Docker Configuration Files */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">

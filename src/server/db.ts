@@ -853,11 +853,27 @@ function createSqliteDb(dbFilePath: string): GatewayDb {
         return null;
       }
 
+      // Guard against out-of-order / delivery-timeout callbacks overwriting successful SMS states
+      let nextStatus = data.status;
+      if (existing.status === 'DELIVERED' && data.status !== 'DELIVERED') {
+        nextStatus = 'DELIVERED';
+      } else if (existing.status === 'SENT' && data.status === 'SENDING') {
+        nextStatus = 'SENT';
+      } else if (
+        existing.status === 'SENT' &&
+        data.status === 'FAILED' &&
+        (data.carrierErrorCode === null || data.carrierErrorCode === undefined)
+      ) {
+        nextStatus = 'SENT';
+      }
+
       const now = Date.now();
       const deliveredAt =
-        data.status === 'DELIVERED'
-          ? (data.deliveredAt ?? now)
+        nextStatus === 'DELIVERED'
+          ? (data.deliveredAt ?? existing.deliveredAt ?? now)
           : existing.deliveredAt;
+      const carrierErrorCode = nextStatus === 'FAILED' ? (data.carrierErrorCode ?? null) : null;
+      const errorMessage = nextStatus === 'FAILED' ? (data.errorMessage ?? null) : null;
 
       sqlite
         .prepare(
@@ -874,11 +890,11 @@ function createSqliteDb(dbFilePath: string): GatewayDb {
         )
         .run(
           gatewayId,
-          data.status,
+          nextStatus,
           data.partsCount ?? null,
           data.partsSent ?? null,
-          data.carrierErrorCode ?? null,
-          data.errorMessage ?? null,
+          carrierErrorCode,
+          errorMessage,
           deliveredAt,
           now,
           id
@@ -1729,8 +1745,26 @@ function createPostgresDb(connectionString: string): GatewayDb {
       if (existing.gatewayId && existing.gatewayId !== gatewayId) {
         return null;
       }
+
+      let nextStatus = data.status;
+      if (existing.status === 'DELIVERED' && data.status !== 'DELIVERED') {
+        nextStatus = 'DELIVERED';
+      } else if (existing.status === 'SENT' && data.status === 'SENDING') {
+        nextStatus = 'SENT';
+      } else if (
+        existing.status === 'SENT' &&
+        data.status === 'FAILED' &&
+        (data.carrierErrorCode === null || data.carrierErrorCode === undefined)
+      ) {
+        nextStatus = 'SENT';
+      }
+
       const deliveredDate =
-        data.status === 'DELIVERED' ? new Date(data.deliveredAt ?? Date.now()) : null;
+        nextStatus === 'DELIVERED'
+          ? new Date(data.deliveredAt ?? existing.deliveredAt ?? Date.now())
+          : null;
+      const carrierErrorCode = nextStatus === 'FAILED' ? (data.carrierErrorCode ?? null) : null;
+      const errorMessage = nextStatus === 'FAILED' ? (data.errorMessage ?? null) : null;
 
       await pool.query(
         `UPDATE sms_messages
@@ -1745,11 +1779,11 @@ function createPostgresDb(connectionString: string): GatewayDb {
          WHERE id = $8`,
         [
           gatewayId,
-          data.status,
+          nextStatus,
           data.partsCount ?? null,
           data.partsSent ?? null,
-          data.carrierErrorCode ?? null,
-          data.errorMessage ?? null,
+          carrierErrorCode,
+          errorMessage,
           deliveredDate,
           id,
         ]

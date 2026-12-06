@@ -274,6 +274,12 @@ export function OverviewView({
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">
                         <SmsStatusLabel status={msg.status} />
+                        {(msg.errorMessage || msg.carrierErrorCode !== null) && (
+                          <div className="mt-0.5 font-mono text-[11px] text-red-700 max-w-[180px] truncate" title={msg.errorMessage ?? ''}>
+                            {msg.carrierErrorCode !== null ? `Code ${msg.carrierErrorCode}: ` : ''}
+                            {msg.errorMessage ?? 'Carrier error'}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
                         {formatDateTime(msg.createdAt)}
